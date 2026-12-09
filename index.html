@@ -12,7 +12,7 @@ import { getFirestore, collection, addDoc, deleteDoc, doc, onSnapshot, updateDoc
 /* 👇 想改登入密碼，只需改下面引號裡面嘅數字 */
 const ACCESS_PASSWORD = '5115';
 const UNLOCK_KEY = 'taxiRecordUnlocked';
-const APP_VERSION = 'V3.6';
+const APP_VERSION = 'V3.7';
 
 const firebaseConfig = {
     apiKey: "AIzaSyB_bNvEgF5-4m8czZSv15ZTY8-7_7LYQPg",
@@ -59,6 +59,7 @@ const searchRecordType = document.getElementById('searchRecordType');
 const searchRecordShift = document.getElementById('searchRecordShift');
 const recordWeekdayCheckboxes = document.querySelectorAll('.record-filter-wd');
 const clearRecordSearchBtn = document.getElementById('clearRecordSearchBtn');
+const searchNoteText = document.getElementById('searchNoteText');
 const searchNoteStart = document.getElementById('searchNoteStart');
 const searchNoteEnd = document.getElementById('searchNoteEnd');
 const searchNoteType = document.getElementById('searchNoteType');
@@ -69,7 +70,7 @@ let currentRecords = [], currentNotes = [], currentDrivers = [];
 let driverSearchQuery = '', driverFilterType = '', driverFilterShift = '';
 let recordSearchQuery = '', recordSearchType = '', recordSearchShift = '';
 let recordSearchWeekdays = new Set();
-let noteSearchStart = '', noteSearchEnd = '', noteSearchType = '', noteSearchShift = '';
+let noteSearchText = '', noteSearchStart = '', noteSearchEnd = '', noteSearchType = '', noteSearchShift = '';
 let pendingChanges = [], pendingNoteChanges = [], pendingDriverChanges = [];
 let editingId = null, editingNoteId = null, editingDriverId = null;
 let saving = false, unsubRecords = null, unsubNotes = null, unsubDrivers = null;
@@ -127,6 +128,20 @@ function toMillis(v) {
     return isNaN(t) ? 0 : t;
 }
 function pendingTotal() { return pendingChanges.length + pendingNoteChanges.length + pendingDriverChanges.length; }
+
+/* 由司機資料庫取最新類型（正/替）；搵唔到就用紀錄本身 */
+function resolveType(name, fallback) {
+    if (name) {
+        const md = currentDrivers.find(d => d.name === name && !d._deleted);
+        if (md && md.type) return md.type;
+    }
+    return fallback || '';
+}
+function typeTag(t) {
+    if (t === '正更') return '<span class="type-tag regular">正更</span>';
+    if (t === '替更') return '<span class="type-tag substitute">替更</span>';
+    return '';
+}
 
 let toastTimer = null;
 function showToast(msg, warn) {
@@ -331,7 +346,7 @@ function renderRecords() {
         const q = recordSearchQuery.toLowerCase();
         filtered = filtered.filter(r => (r.name || '').toLowerCase().includes(q) || (r.phone || '').includes(q));
     }
-    if (recordSearchType) filtered = filtered.filter(r => r.type === recordSearchType);
+    if (recordSearchType) filtered = filtered.filter(r => resolveType(r.name, r.type) === recordSearchType);
     if (recordSearchShift) filtered = filtered.filter(r => r.shift === recordSearchShift);
     if (recordSearchWeekdays.size > 0) {
         filtered = filtered.filter(r => Array.from(recordSearchWeekdays).every(day => (r.weekdays || []).includes(day)));
@@ -343,14 +358,15 @@ function renderRecords() {
     const sortedRecords = filtered.slice().sort((a, b) => {
         if (a.isStarred && !b.isStarred) return -1;
         if (!a.isStarred && b.isStarred) return 1;
-        if (a.type === '正更' && b.type !== '正更') return -1;
-        if (a.type !== '正更' && b.type === '正更') return 1;
+        const ta = resolveType(a.name, a.type) === '正更' ? 0 : 1;
+        const tb = resolveType(b.name, b.type) === '正更' ? 0 : 1;
+        if (ta !== tb) return ta - tb;
         return (a.name || '').localeCompare(b.name || '', 'zh-HK');
     });
     list.innerHTML = sortedRecords.map(rec => {
         const days = WEEKDAY_ORDER.filter(d => (rec.weekdays || []).includes(d)).map(d => `<span class="day-tag">${WEEKDAY_LABEL[d]}</span>`).join('');
         const shift = SHIFT_LABEL[rec.shift] || rec.shift || '';
-        const typeLabel = rec.type === '正更' ? '<span class="type-tag regular">正更</span>' : '<span class="type-tag substitute">替更</span>';
+        const typeLabel = typeTag(resolveType(rec.name, rec.type));
         let displayPlate = (rec.plate || '').trim();
         if (!displayPlate) {
             const matchedDriver = currentDrivers.find(d => d.name === rec.name);
@@ -396,14 +412,18 @@ function renderRecords() {
 function renderNotes() {
     const list = document.getElementById('notesList');
     let filteredNotes = currentNotes;
+    if (noteSearchText) {
+        const q = noteSearchText.toLowerCase();
+        filteredNotes = filteredNotes.filter(n =>
+            (n.driver || '').toLowerCase().includes(q) ||
+            (n.plate || '').toLowerCase().includes(q) ||
+            (n.text || '').toLowerCase().includes(q) ||
+            (n.phone || '').includes(q));
+    }
     if (noteSearchStart) filteredNotes = filteredNotes.filter(n => (n.endDate || n.startDate) && (n.endDate || n.startDate) >= noteSearchStart);
     if (noteSearchEnd) filteredNotes = filteredNotes.filter(n => (n.startDate || n.endDate) && (n.startDate || n.endDate) <= noteSearchEnd);
     if (noteSearchType) {
-        filteredNotes = filteredNotes.filter(n => {
-            const md = n.driver ? currentDrivers.find(d => d.name === n.driver) : null;
-            const t = (md && md.type) ? md.type : n.type;
-            return t === noteSearchType;
-        });
+        filteredNotes = filteredNotes.filter(n => resolveType(n.driver, n.type) === noteSearchType);
     }
     if (noteSearchShift) {
         filteredNotes = filteredNotes.filter(n => {
@@ -413,7 +433,8 @@ function renderNotes() {
         });
     }
     if (filteredNotes.length === 0) {
-        list.innerHTML = `<div class="empty-message">冇符合條件嘅短期備註。</div>`;
+        const hasAny = noteSearchText || noteSearchStart || noteSearchEnd || noteSearchType || noteSearchShift;
+        list.innerHTML = `<div class="empty-message">${hasAny ? '搵唔到符合嘅短期備註。' : '暫時未有短期備註。'}</div>`;
         return;
     }
     const todayStart = new Date();
@@ -446,14 +467,9 @@ function renderNotes() {
         else if (e) dates = e;
         else dates = '未設定';
         const matchedDriver = n.driver ? currentDrivers.find(d => d.name === n.driver) : null;
-        let displayType = n.type || '', displayShift = n.shift || '';
-        if (matchedDriver) {
-            if (matchedDriver.type) displayType = matchedDriver.type;
-            if (matchedDriver.shift) displayShift = matchedDriver.shift;
-        }
-        const typeLabel = displayType === '正更'
-            ? '<span class="type-tag regular">正更</span>'
-            : (displayType === '替更' ? '<span class="type-tag substitute">替更</span>' : '');
+        let displayShift = n.shift || '';
+        if (matchedDriver && matchedDriver.shift) displayShift = matchedDriver.shift;
+        const typeLabel = typeTag(resolveType(n.driver, n.type));
         const shiftLabel = displayShift ? `<span class="record-shift ${displayShift}">${SHIFT_LABEL[displayShift]}</span>` : '';
         const nameLabel = n.driver
             ? `<span class="driver-name-tag">${escapeHtml(n.driver)}</span>`
@@ -521,7 +537,7 @@ function renderDrivers() {
         return (a.name || '').localeCompare(b.name || '', 'zh-HK');
     });
     list.innerHTML = filtered.map(d => {
-        const typeLabel = d.type === '正更' ? '<span class="type-tag regular">正更</span>' : '<span class="type-tag substitute">替更</span>';
+        const typeLabel = typeTag(d.type);
         const shiftLabel = d.shift ? `<span class="record-shift ${d.shift}">${SHIFT_LABEL[d.shift]}</span>` : '';
         const plateLabel = d.plate ? `<span class="record-plate">${escapeHtml(d.plate)}</span>` : '';
         let wa = '';
@@ -588,7 +604,7 @@ window.enterEditMode = (id) => {
     phoneInput.value = r.phone || '';
     plateInput.value = r.plate || '';
     recordNote.value = r.note || '';
-    selectedType = r.type || null;
+    selectedType = resolveType(r.name, r.type) || null;
     selectedWeekdays = new Set(r.weekdays || []);
     document.querySelectorAll('.weekday-btn').forEach(b => b.classList.toggle('active', selectedWeekdays.has(b.dataset.day)));
     selectedShift = r.shift || null;
@@ -669,6 +685,8 @@ window.queueDeleteDriver = (id) => {
     }
     currentDrivers = currentDrivers.filter(d => d.id !== id);
     renderDrivers();
+    renderNotes();
+    renderRecords();
     updatePendingIndicator();
     if (editingDriverId === id) exitDriverEditMode();
 };
@@ -847,13 +865,15 @@ function wireEvents() {
         renderRecords();
     });
 
+    searchNoteText.addEventListener('input', (e) => { noteSearchText = e.target.value.trim(); renderNotes(); });
     searchNoteStart.addEventListener('input', (e) => { noteSearchStart = e.target.value; renderNotes(); });
     searchNoteEnd.addEventListener('input', (e) => { noteSearchEnd = e.target.value; renderNotes(); });
     searchNoteType.addEventListener('change', (e) => { noteSearchType = e.target.value; renderNotes(); });
     searchNoteShift.addEventListener('change', (e) => { noteSearchShift = e.target.value; renderNotes(); });
     clearNoteSearchBtn.addEventListener('click', () => {
+        searchNoteText.value = '';
         searchNoteStart.value = ''; searchNoteEnd.value = ''; searchNoteType.value = ''; searchNoteShift.value = '';
-        noteSearchStart = ''; noteSearchEnd = ''; noteSearchType = ''; noteSearchShift = '';
+        noteSearchText = ''; noteSearchStart = ''; noteSearchEnd = ''; noteSearchType = ''; noteSearchShift = '';
         renderNotes();
     });
 
@@ -984,9 +1004,13 @@ function wireEvents() {
         if (editingDriverId) {
             const oldDriver = currentDrivers.find(d => d.id === editingDriverId);
             const oldName = oldDriver ? oldDriver.name : '';
+            const oldType = oldDriver ? oldDriver.type : '';
+
             const idx = currentDrivers.findIndex(d => d.id === editingDriverId);
             if (idx !== -1) currentDrivers[idx] = Object.assign({}, currentDrivers[idx], data, { _pending: true });
             queueChange(pendingDriverChanges, editingDriverId, data);
+
+            /* 改名 → 同步更新長期同短期備註 */
             if (oldName && oldName !== newName) {
                 currentRecords.forEach(r => {
                     if (r.name === oldName) {
@@ -995,7 +1019,6 @@ function wireEvents() {
                         queueChange(pendingChanges, r.id, { name: newName });
                     }
                 });
-                renderRecords();
                 currentNotes.forEach(n => {
                     if (n.driver === oldName) {
                         n.driver = newName;
@@ -1003,8 +1026,28 @@ function wireEvents() {
                         queueChange(pendingNoteChanges, n.id, { driver: newName });
                     }
                 });
-                renderNotes();
             }
+
+            /* 改類型（正/替）→ 同步寫入所有相關紀錄，令資料本身一致 */
+            if (oldType && oldType !== data.type) {
+                currentRecords.forEach(r => {
+                    if (r.name === newName || r.name === oldName) {
+                        r.type = data.type;
+                        r._pending = true;
+                        queueChange(pendingChanges, r.id, { type: data.type });
+                    }
+                });
+                currentNotes.forEach(n => {
+                    if (n.driver === newName || n.driver === oldName) {
+                        n.type = data.type;
+                        n._pending = true;
+                        queueChange(pendingNoteChanges, n.id, { type: data.type });
+                    }
+                });
+            }
+
+            renderRecords();
+            renderNotes();
         } else {
             const tempId = 'd_' + Date.now();
             currentDrivers.unshift(Object.assign({ id: tempId }, data, { _pending: true, createdAt: new Date() }));
@@ -1144,8 +1187,7 @@ async function handleSave() {
         if (summary) showToast('✅ ' + summary, false);
         else showToast('✅ 已儲存 ' + sCount + ' 項', false);
     } else {
-        const tail = '失敗 ' + fCount + ' 項';
-        showToast('⚠️ ' + (summary || ('成功 ' + sCount + ' 項')) + ' · ' + tail, true);
+        showToast('⚠️ ' + (summary || ('成功 ' + sCount + ' 項')) + ' · 失敗 ' + fCount + ' 項', true);
         showSaveMsg(`有 ${fCount} 項儲存失敗，其餘已成功`, false);
         console.error('儲存失敗原因：', fMsg);
     }
@@ -1250,7 +1292,7 @@ h1{font-size:clamp(1.2rem,5vw,1.5rem);font-weight:600;color:#111827}
 .form-card h2,.form-card h3{font-size:clamp(.9rem,3.2vw,1rem);font-weight:600;color:#374151;margin-bottom:12px}
 .form-grid{display:grid;grid-template-columns:1fr 1fr;gap:12px;margin-bottom:16px}
 .input-group{display:flex;flex-direction:column;gap:5px;min-width:0}
-.input-group label{font-size:clamp(.75rem,2.6vw,.82rem);font-weight:600;color:#374151;margin-left:2px}
+.input-group label{font-size:clamp(.72rem,2.5vw,.82rem);font-weight:600;color:#374151;margin-left:2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .input-group label .opt{font-weight:400;color:#9ca3af;font-size:.92em}
 .input-group input,.input-group select{padding:11px 12px;border-radius:8px;border:1px solid #d1d5db;font-size:.95rem;background:#fff;transition:.15s;outline:none;width:100%;font-family:inherit;min-width:0}
 .input-group input:focus,.input-group select:focus{border-color:#6b7280;box-shadow:0 0 0 3px rgba(107,114,128,.1)}
@@ -1362,12 +1404,12 @@ input[id="plate"],input[id="dPlate"],input[id="notePlate"]{text-transform:upperc
 .note-line-3 .input-group{flex:1;min-width:140px}
 .note-form-card .input-group input{padding:9px 8px;font-size:.85rem}
 .note-form-card .weekday-btn{padding:8px 2px;font-size:.8rem}
-.note-hint{font-size:.72rem;color:#9ca3af;margin-top:-2px;margin-bottom:8px;line-height:1.4}
+.note-hint{font-size:.72rem;color:#9ca3af;margin-top:-2px;margin-bottom:8px;line-height:1.5}
 
 .notes-filter-bar{display:flex;gap:8px;margin-bottom:12px;flex-wrap:wrap;align-items:center;background:#f9fafb;padding:8px;border-radius:10px;border:1px solid #e5e7eb}
 .notes-filter-bar .filter-group{display:flex;align-items:center;gap:4px;font-size:.8rem;color:#4b5563;flex-wrap:wrap}
-.notes-filter-bar input[type="date"],.notes-filter-bar select{padding:6px 10px;border-radius:6px;border:1px solid #d1d5db;font-size:.8rem;outline:none;background:#fff;max-width:100%}
-.notes-filter-bar input[type="date"]:focus,.notes-filter-bar select:focus{border-color:#6b7280}
+.notes-filter-bar input[type="date"],.notes-filter-bar select,.notes-filter-bar input[type="text"]{padding:6px 10px;border-radius:6px;border:1px solid #d1d5db;font-size:.8rem;outline:none;background:#fff;max-width:100%}
+.notes-filter-bar input[type="date"]:focus,.notes-filter-bar select:focus,.notes-filter-bar input[type="text"]:focus{border-color:#6b7280}
 
 .note-date{font-weight:600;font-size:clamp(.85rem,3vw,.95rem);color:#111827}
 .note-row-top{flex-direction:column;align-items:flex-start;gap:5px}
@@ -1384,6 +1426,7 @@ footer{margin-top:18px;font-size:.72rem;color:#9ca3af;text-align:center;border-t
 .driver-item .record-actions{margin-left:auto}
 .notes-filter-bar .filter-group{width:100%;justify-content:space-between}
 .notes-filter-bar input[type="date"]{flex:1;min-width:0}
+.notes-filter-bar input[type="text"]{flex:1;min-width:0;width:auto}
 .record-line-3{grid-template-columns:1fr}
 .record-line-3 .record-form-actions{justify-content:flex-end}
 }
@@ -1407,7 +1450,7 @@ footer{margin-top:18px;font-size:.72rem;color:#9ca3af;text-align:center;border-t
     <div class="header-row">
         <div class="title-wrap">
             <h1>的士編更系統</h1>
-            <span class="version" id="version">V3.6</span>
+            <span class="version" id="version">V3.7</span>
         </div>
         <div class="right-top">
             <span id="connectionStatus" class="conn-status status-connecting">連接中…</span>
@@ -1514,7 +1557,7 @@ footer{margin-top:18px;font-size:.72rem;color:#9ca3af;text-align:center;border-t
                         <input type="date" id="noteStart" required>
                     </div>
                     <div class="input-group">
-                        <label>結束日期 <span class="opt">（選填，唔填＝只計一日）</span></label>
+                        <label>結束日期 <span class="opt">（選填）</span></label>
                         <input type="date" id="noteEnd">
                     </div>
                 </div>
@@ -1532,7 +1575,7 @@ footer{margin-top:18px;font-size:.72rem;color:#9ca3af;text-align:center;border-t
                         <input type="text" id="notePlate" placeholder="AB 1234">
                     </div>
                 </div>
-                <div class="note-hint">司機姓名同車牌最少填一樣。填咗司機會自動帶出電話同類型。</div>
+                <div class="note-hint">司機姓名同車牌最少填一樣。填咗司機會自動帶出電話同類型。結束日期唔填＝只計一日。</div>
                 <div class="note-line-3">
                     <div class="input-group">
                         <label>備註事情</label>
@@ -1545,6 +1588,9 @@ footer{margin-top:18px;font-size:.72rem;color:#9ca3af;text-align:center;border-t
         </div>
 
         <div class="notes-filter-bar">
+            <div class="filter-group">
+                <input type="text" id="searchNoteText" placeholder="🔍 人名 / 車牌" style="width:120px;">
+            </div>
             <div class="filter-group">
                 <span>日期：</span>
                 <input type="date" id="searchNoteStart" title="開始日期搜尋">
