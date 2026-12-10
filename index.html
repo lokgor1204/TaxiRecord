@@ -3,7 +3,14 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
-<title>的士編更系統 · 雲端紀錄</title>
+<title>的士編更系統</title>
+<meta name="theme-color" content="#1f2937">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
+<meta name="apple-mobile-web-app-title" content="的士編更">
+<link rel="apple-touch-icon" id="appleTouchIcon" href="data:,">
+<link rel="icon" id="faviconLink" href="data:,">
 <script type="module">
 import { initializeApp } from "https://www.gstatic.com/firebasejs/9.22.2/firebase-app.js";
 import { getAnalytics } from "https://www.gstatic.com/firebasejs/9.22.2/firebase-analytics.js";
@@ -12,7 +19,7 @@ import { getFirestore, collection, addDoc, deleteDoc, doc, onSnapshot, updateDoc
 /* 👇 想改登入密碼，只需改下面引號裡面嘅數字 */
 const ACCESS_PASSWORD = '5115';
 const UNLOCK_KEY = 'taxiRecordUnlocked';
-const APP_VERSION = 'V3.7';
+const APP_VERSION = 'V3.8';
 
 const firebaseConfig = {
     apiKey: "AIzaSyB_bNvEgF5-4m8czZSv15ZTY8-7_7LYQPg",
@@ -39,6 +46,7 @@ const lockBtn = document.getElementById('lockBtn');
 const lockError = document.getElementById('lockError');
 const appRoot = document.getElementById('appRoot');
 const lockNowBtn = document.getElementById('lockNowBtn');
+const refreshBtn = document.getElementById('refreshBtn');
 const toastBox = document.getElementById('toastBox');
 const tabRecords = document.getElementById('tabRecords');
 const tabNotes = document.getElementById('tabNotes');
@@ -132,7 +140,7 @@ function pendingTotal() { return pendingChanges.length + pendingNoteChanges.leng
 /* 由司機資料庫取最新類型（正/替）；搵唔到就用紀錄本身 */
 function resolveType(name, fallback) {
     if (name) {
-        const md = currentDrivers.find(d => d.name === name && !d._deleted);
+        const md = currentDrivers.find(d => d.name === name);
         if (md && md.type) return md.type;
     }
     return fallback || '';
@@ -336,6 +344,26 @@ async function cleanupExpiredNotes(notes) {
     });
     for (const n of expired) {
         try { await deleteDoc(doc(db, "shiftNotes", n.id)); } catch (e) { console.error(e); }
+    }
+}
+
+/* ===== 重新整理：重新訂閱雲端，保留未儲存暫存 ===== */
+function refreshNow() {
+    if (saving) { showToast('⚠️ 儲存中，請稍等', true); return; }
+    refreshBtn.classList.add('spinning');
+    setTimeout(() => refreshBtn.classList.remove('spinning'), 600);
+    try {
+        stopListeners();
+        listenAll();
+        renderRecords();
+        renderNotes();
+        renderDrivers();
+        updatePendingIndicator();
+        showToast('🔄 已重新整理', false);
+    } catch (e) {
+        console.error(e);
+        showToast('⚠️ 重整失敗', true);
+        setStatus('failed');
     }
 }
 
@@ -817,6 +845,8 @@ function wireEvents() {
     lockBtn.onclick = tryUnlock;
     lockInput.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); tryUnlock(); } });
 
+    refreshBtn.onclick = refreshNow;
+
     lockNowBtn.onclick = () => {
         if (pendingTotal() > 0) {
             if (!confirm(`仲有 ${pendingTotal()} 項改動未儲存，鎖定後會全部消失。\n確定要鎖定？`)) return;
@@ -1010,7 +1040,6 @@ function wireEvents() {
             if (idx !== -1) currentDrivers[idx] = Object.assign({}, currentDrivers[idx], data, { _pending: true });
             queueChange(pendingDriverChanges, editingDriverId, data);
 
-            /* 改名 → 同步更新長期同短期備註 */
             if (oldName && oldName !== newName) {
                 currentRecords.forEach(r => {
                     if (r.name === oldName) {
@@ -1028,7 +1057,6 @@ function wireEvents() {
                 });
             }
 
-            /* 改類型（正/替）→ 同步寫入所有相關紀錄，令資料本身一致 */
             if (oldType && oldType !== data.type) {
                 currentRecords.forEach(r => {
                     if (r.name === newName || r.name === oldName) {
@@ -1077,6 +1105,7 @@ async function handleSave() {
 
     saving = true;
     cloudSaveBtn.disabled = true;
+    refreshBtn.disabled = true;
     cloudSaveBtn.textContent = '儲存中…';
 
     const failedDrivers = [], failedRecords = [], failedNotes = [];
@@ -1180,6 +1209,7 @@ async function handleSave() {
 
     saving = false;
     cloudSaveBtn.disabled = false;
+    refreshBtn.disabled = false;
     updatePendingIndicator();
 
     const summary = buildSaveSummary(savedItems);
@@ -1226,8 +1256,95 @@ function buildSaveSummary(items) {
     return parts.join(' · ');
 }
 
+/* ===== PWA：用 canvas 即場畫 App 圖示，唔需要額外圖檔 ===== */
+function roundRectPath(g, x, y, w, h, r) {
+    g.beginPath();
+    g.moveTo(x + r, y);
+    g.lineTo(x + w - r, y);
+    g.quadraticCurveTo(x + w, y, x + w, y + r);
+    g.lineTo(x + w, y + h - r);
+    g.quadraticCurveTo(x + w, y + h, x + w - r, y + h);
+    g.lineTo(x + r, y + h);
+    g.quadraticCurveTo(x, y + h, x, y + h - r);
+    g.lineTo(x, y + r);
+    g.quadraticCurveTo(x, y, x + r, y);
+    g.closePath();
+}
+function drawAppIcon(size) {
+    const c = document.createElement('canvas');
+    c.width = size; c.height = size;
+    const g = c.getContext('2d');
+    const s = size / 100;
+    g.fillStyle = '#1f2937';
+    g.fillRect(0, 0, size, size);
+    g.fillStyle = '#374151';
+    g.fillRect(0, 76 * s, size, 24 * s);
+    g.fillStyle = '#4b5563';
+    for (let i = 8; i < 100; i += 20) {
+        roundRectPath(g, i * s, 86 * s, 10 * s, 3 * s, 1.5 * s);
+        g.fill();
+    }
+    g.fillStyle = '#facc15';
+    roundRectPath(g, 18 * s, 46 * s, 64 * s, 26 * s, 7 * s);
+    g.fill();
+    roundRectPath(g, 31 * s, 30 * s, 38 * s, 20 * s, 6 * s);
+    g.fill();
+    g.fillStyle = '#fde68a';
+    roundRectPath(g, 44 * s, 24 * s, 12 * s, 7 * s, 3 * s);
+    g.fill();
+    g.fillStyle = '#111827';
+    roundRectPath(g, 35 * s, 34 * s, 13 * s, 12 * s, 2.5 * s);
+    g.fill();
+    roundRectPath(g, 52 * s, 34 * s, 13 * s, 12 * s, 2.5 * s);
+    g.fill();
+    g.fillStyle = '#111827';
+    g.beginPath(); g.arc(34 * s, 73 * s, 7.5 * s, 0, Math.PI * 2); g.fill();
+    g.beginPath(); g.arc(66 * s, 73 * s, 7.5 * s, 0, Math.PI * 2); g.fill();
+    g.fillStyle = '#9ca3af';
+    g.beginPath(); g.arc(34 * s, 73 * s, 3 * s, 0, Math.PI * 2); g.fill();
+    g.beginPath(); g.arc(66 * s, 73 * s, 3 * s, 0, Math.PI * 2); g.fill();
+    g.fillStyle = '#fbbf24';
+    g.beginPath(); g.arc(84 * s, 18 * s, 6 * s, 0, Math.PI * 2); g.fill();
+    return c.toDataURL('image/png');
+}
+function setupPWA() {
+    try {
+        const icon180 = drawAppIcon(180);
+        const icon512 = drawAppIcon(512);
+
+        const appleEl = document.getElementById('appleTouchIcon');
+        if (appleEl) appleEl.href = icon180;
+        const favEl = document.getElementById('faviconLink');
+        if (favEl) favEl.href = drawAppIcon(64);
+
+        const manifest = {
+            name: '的士編更系統',
+            short_name: '的士編更',
+            description: '的士編更、司機資料同備註紀錄',
+            start_url: location.pathname + location.search,
+            scope: location.pathname,
+            display: 'standalone',
+            orientation: 'portrait',
+            background_color: '#f3f4f6',
+            theme_color: '#1f2937',
+            lang: 'zh-HK',
+            icons: [
+                { src: icon180, sizes: '180x180', type: 'image/png', purpose: 'any' },
+                { src: icon512, sizes: '512x512', type: 'image/png', purpose: 'any' }
+            ]
+        };
+        const link = document.createElement('link');
+        link.rel = 'manifest';
+        link.href = 'data:application/manifest+json;charset=utf-8,' + encodeURIComponent(JSON.stringify(manifest));
+        document.head.appendChild(link);
+    } catch (e) {
+        console.warn('PWA 圖示略過：', e);
+    }
+}
+
 function startApp() {
     versionEl.textContent = APP_VERSION;
+    setupPWA();
     buildControls();
     wireEvents();
     if (readUnlocked()) {
@@ -1276,6 +1393,11 @@ h1{font-size:clamp(1.2rem,5vw,1.5rem);font-weight:600;color:#111827}
 .cloud-save-btn:disabled{opacity:.6;cursor:not-allowed}
 .cloud-save-btn.has-pending{background:#b45309}
 .cloud-save-btn.has-pending:hover{background:#92400e}
+.refresh-now-btn{width:30px;height:30px;border-radius:50%;border:1px solid #d1d5db;background:#f9fafb;font-size:.85rem;line-height:1;cursor:pointer;display:inline-flex;align-items:center;justify-content:center;padding:0;touch-action:manipulation;transition:background .15s,transform .15s}
+.refresh-now-btn:hover{background:#f3f4f6}
+.refresh-now-btn:disabled{opacity:.5;cursor:not-allowed}
+.refresh-now-btn.spinning{animation:spinOnce .6s linear}
+@keyframes spinOnce{from{transform:rotate(0deg)}to{transform:rotate(360deg)}}
 .lock-now-btn{width:30px;height:30px;border-radius:50%;border:1px solid #d1d5db;background:#f9fafb;font-size:.8rem;line-height:1;cursor:pointer;display:inline-flex;align-items:center;justify-content:center;padding:0;touch-action:manipulation}
 .lock-now-btn:hover{background:#f3f4f6}
 .save-msg{font-size:clamp(.68rem,2.4vw,.75rem);font-weight:600;padding:4px 10px;border-radius:20px;display:none;white-space:nowrap}
@@ -1450,13 +1572,14 @@ footer{margin-top:18px;font-size:.72rem;color:#9ca3af;text-align:center;border-t
     <div class="header-row">
         <div class="title-wrap">
             <h1>的士編更系統</h1>
-            <span class="version" id="version">V3.7</span>
+            <span class="version" id="version">V3.8</span>
         </div>
         <div class="right-top">
             <span id="connectionStatus" class="conn-status status-connecting">連接中…</span>
             <div class="save-row">
                 <span id="saveStatusMsg" class="save-msg"></span>
                 <button type="button" id="cloudSaveBtn" class="cloud-save-btn">儲存</button>
+                <button type="button" id="refreshBtn" class="refresh-now-btn" title="重新整理" aria-label="重新整理">🔄</button>
                 <button type="button" id="lockNowBtn" class="lock-now-btn" title="鎖定">🔒</button>
             </div>
         </div>
