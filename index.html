@@ -19,7 +19,7 @@ import { getFirestore, collection, addDoc, deleteDoc, doc, onSnapshot, updateDoc
 /* 👇 想改登入密碼，只需改下面引號裡面嘅數字 */
 const ACCESS_PASSWORD = '5115';
 const UNLOCK_KEY = 'taxiRecordUnlocked';
-const APP_VERSION = 'V4.0';
+const APP_VERSION = 'V4.1';
 
 const firebaseConfig = {
     apiKey: "AIzaSyB_bNvEgF5-4m8czZSv15ZTY8-7_7LYQPg",
@@ -61,6 +61,8 @@ const saveStatusMsg = document.getElementById('saveStatusMsg');
 const searchDriverInput = document.getElementById('searchDriver');
 const searchDriverType = document.getElementById('searchDriverType');
 const searchDriverShift = document.getElementById('searchDriverShift');
+const searchDriverHasNote = document.getElementById('searchDriverHasNote');
+const driverWeekdayCheckboxes = document.querySelectorAll('.driver-filter-wd');
 const clearDriverSearchBtn = document.getElementById('clearDriverSearchBtn');
 const searchNoteText = document.getElementById('searchNoteText');
 const searchNoteStart = document.getElementById('searchNoteStart');
@@ -92,6 +94,7 @@ const noteCancelBtn = document.getElementById('noteCancelBtn');
 let serverDrivers = [], legacyRecords = [];
 let currentDrivers = [], currentNotes = [];
 let driverSearchQuery = '', driverFilterType = '', driverFilterShift = '';
+let driverFilterWeekdays = new Set(), driverFilterHasNote = false;
 let noteSearchText = '', noteSearchStart = '', noteSearchEnd = '', noteSearchType = '', noteSearchShift = '';
 let pendingDriverChanges = [], pendingNoteChanges = [];
 let editingDriverId = null, editingNoteId = null;
@@ -378,8 +381,17 @@ function renderDrivers() {
     }
     if (driverFilterType) filtered = filtered.filter(d => (d.type || '') === driverFilterType);
     if (driverFilterShift) filtered = filtered.filter(d => (d.shift || '') === driverFilterShift);
+    if (driverFilterWeekdays.size > 0) {
+        const need = Array.from(driverFilterWeekdays);
+        filtered = filtered.filter(d => {
+            /* 冇填星期幾＝每日都返，所以永遠符合任何星期篩選 */
+            const wd = (Array.isArray(d.weekdays) && d.weekdays.length > 0) ? d.weekdays : WEEKDAY_ORDER;
+            return need.every(x => wd.indexOf(x) !== -1);
+        });
+    }
+    if (driverFilterHasNote) filtered = filtered.filter(d => String(d.note || '').trim().length > 0);
     if (filtered.length === 0) {
-        const hasFilter = driverSearchQuery || driverFilterType || driverFilterShift;
+        const hasFilter = driverSearchQuery || driverFilterType || driverFilterShift || driverFilterWeekdays.size > 0 || driverFilterHasNote;
         list.innerHTML = `<div class="empty-message">${hasFilter ? '搵唔到符合嘅司機' : '暫時未有司機資料'}</div>`;
         return;
     }
@@ -404,15 +416,23 @@ function renderDrivers() {
         const starBtn = d.isStarred
             ? `<button class="star-btn starred" onclick="toggleStar('${d.id}')">★</button>`
             : `<button class="star-btn" onclick="toggleStar('${d.id}')">☆</button>`;
+        const nm = String(d.name || '');
+        const nmLen = Array.from(nm).length;
+        const nameFs = nmLen <= 3 ? '' : (nmLen <= 5 ? 'font-size:.78rem;' : 'font-size:.66rem;');
         return `
             <div class="record-item ${d._pending ? 'pending' : ''}" data-id="${d.id}">
                 <div class="record-row-top">
                     <div class="row-left">
                         ${starBtn}
-                        <span class="driver-name-tag">${escapeHtml(d.name)}</span>
+                        <span class="driver-name-tag" style="${nameFs}">${escapeHtml(nm)}</span>
                         ${typeLabel}
                         ${shiftLabel}
                         ${plateLabel}
+                    </div>
+                </div>
+                <div class="record-row-bottom">
+                    <div class="record-bottom-left" style="flex:1;">
+                        <div class="days-tags">${days || '<span class="day-tag empty">未設定</span>'}</div>
                     </div>
                     <div class="record-contact">
                         <span class="record-phone">${escapeHtml(d.phone)}</span>
@@ -420,10 +440,7 @@ function renderDrivers() {
                     </div>
                 </div>
                 <div class="record-row-bottom">
-                    <div class="record-bottom-left">
-                        <div class="days-tags">${days || '<span class="day-tag empty">未設定</span>'}</div>
-                        ${noteTag}
-                    </div>
+                    <div class="record-bottom-left" style="flex:1;">${noteTag}</div>
                     <div class="record-actions">
                         <button class="edit-btn" onclick="enterDriverEditMode('${d.id}')">修改</button>
                         <button class="delete-btn" onclick="queueDeleteDriver('${d.id}')">刪除</button>
@@ -750,9 +767,21 @@ function wireEvents() {
     searchDriverInput.addEventListener('input', (e) => { driverSearchQuery = e.target.value.trim(); renderDrivers(); });
     searchDriverType.addEventListener('change', (e) => { driverFilterType = e.target.value; renderDrivers(); });
     searchDriverShift.addEventListener('change', (e) => { driverFilterShift = e.target.value; renderDrivers(); });
+    searchDriverHasNote.addEventListener('change', (e) => { driverFilterHasNote = e.target.checked; renderDrivers(); });
+    driverWeekdayCheckboxes.forEach(cb => {
+        cb.addEventListener('change', () => {
+            if (cb.checked) driverFilterWeekdays.add(cb.value);
+            else driverFilterWeekdays.delete(cb.value);
+            renderDrivers();
+        });
+    });
     clearDriverSearchBtn.addEventListener('click', () => {
         searchDriverInput.value = ''; searchDriverType.value = ''; searchDriverShift.value = '';
+        searchDriverHasNote.checked = false;
+        driverWeekdayCheckboxes.forEach(cb => { cb.checked = false; });
         driverSearchQuery = ''; driverFilterType = ''; driverFilterShift = '';
+        driverFilterWeekdays.clear();
+        driverFilterHasNote = false;
         renderDrivers();
     });
 
@@ -766,6 +795,12 @@ function wireEvents() {
         searchNoteStart.value = ''; searchNoteEnd.value = ''; searchNoteType.value = ''; searchNoteShift.value = '';
         noteSearchText = ''; noteSearchStart = ''; noteSearchEnd = ''; noteSearchType = ''; noteSearchShift = '';
         renderNotes();
+    });
+
+    document.addEventListener('click', (e) => {
+        document.querySelectorAll('details.wd-dropdown[open]').forEach(d => {
+            if (!d.contains(e.target)) d.removeAttribute('open');
+        });
     });
 
     window.addEventListener('beforeunload', (e) => {
@@ -1211,6 +1246,16 @@ input[id="dPlate"],input[id="notePlate"]{text-transform:uppercase}
 .filter-item{display:flex;align-items:center}
 .filter-item input[type="text"],.filter-item select,.filter-item input[type="date"]{padding:6px 10px;border-radius:6px;border:1px solid #d1d5db;font-size:.8rem;outline:none;background:#fff;max-width:100%}
 .filter-item input[type="text"]:focus,.filter-item select:focus,.filter-item input[type="date"]:focus{border-color:#6b7280}
+.filter-check{display:flex;align-items:center;gap:5px;font-size:.8rem;color:#374151;cursor:pointer;background:#fff;border:1px solid #d1d5db;padding:6px 10px;border-radius:6px;white-space:nowrap}
+.filter-check input{accent-color:#1f2937;cursor:pointer}
+.wd-dropdown{position:relative}
+.wd-dropdown summary{list-style:none;padding:6px 10px;border-radius:6px;border:1px solid #d1d5db;font-size:.8rem;background:#fff;cursor:pointer;outline:none;user-select:none;white-space:nowrap;color:#374151}
+.wd-dropdown summary::-webkit-details-marker{display:none}
+.wd-dropdown summary::after{content:' ▼';font-size:.6rem;color:#9ca3af}
+.wd-dropdown[open] summary{border-color:#6b7280}
+.wd-dropdown-content{position:absolute;top:100%;left:0;margin-top:4px;background:#fff;border:1px solid #d1d5db;border-radius:8px;box-shadow:0 4px 12px rgba(0,0,0,.1);padding:8px;display:flex;flex-wrap:wrap;gap:8px;z-index:50;min-width:200px}
+.wd-dropdown-content label{display:flex;align-items:center;gap:4px;font-size:.8rem;cursor:pointer;padding:2px 4px}
+.wd-dropdown-content input[type="checkbox"]{accent-color:#1f2937;cursor:pointer}
 .btn-clear{background:transparent;border:1px solid #fca5a5;color:#b91c1c;padding:6px 12px;border-radius:6px;font-size:.8rem;font-weight:500;cursor:pointer;transition:.12s;white-space:nowrap}
 .btn-clear:hover{background:#fef2f2}
 .records-list{display:flex;flex-direction:column;gap:7px;max-height:60vh;overflow-y:auto;padding-right:2px}
@@ -1287,7 +1332,7 @@ footer{margin-top:18px;font-size:.72rem;color:#9ca3af;text-align:center;border-t
     <div class="header-row">
         <div class="title-wrap">
             <h1>的士編更系統</h1>
-            <span class="version" id="version">V4.0</span>
+            <span class="version" id="version">V4.1</span>
         </div>
         <div class="right-top">
             <span id="connectionStatus" class="conn-status status-connecting">連接中…</span>
@@ -1371,6 +1416,19 @@ footer{margin-top:18px;font-size:.72rem;color:#9ca3af;text-align:center;border-t
                     <option value="special">特</option>
                 </select>
             </div>
+            <details class="wd-dropdown">
+                <summary>📅 星期幾</summary>
+                <div class="wd-dropdown-content">
+                    <label><input type="checkbox" class="driver-filter-wd" value="mon"> 一</label>
+                    <label><input type="checkbox" class="driver-filter-wd" value="tue"> 二</label>
+                    <label><input type="checkbox" class="driver-filter-wd" value="wed"> 三</label>
+                    <label><input type="checkbox" class="driver-filter-wd" value="thu"> 四</label>
+                    <label><input type="checkbox" class="driver-filter-wd" value="fri"> 五</label>
+                    <label><input type="checkbox" class="driver-filter-wd" value="sat"> 六</label>
+                    <label><input type="checkbox" class="driver-filter-wd" value="sun"> 日</label>
+                </div>
+            </details>
+            <label class="filter-check"><input type="checkbox" id="searchDriverHasNote"> 只睇有備註</label>
             <button type="button" id="clearDriverSearchBtn" class="btn-clear">清除</button>
         </div>
 
