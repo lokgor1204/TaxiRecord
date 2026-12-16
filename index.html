@@ -14,12 +14,12 @@
 <script type="module">
 import { initializeApp } from "https://www.gstatic.com/firebasejs/9.22.2/firebase-app.js";
 import { getAnalytics } from "https://www.gstatic.com/firebasejs/9.22.2/firebase-analytics.js";
-import { getFirestore, collection, addDoc, deleteDoc, doc, onSnapshot, updateDoc } from "https://www.gstatic.com/firebasejs/9.22.2/firebase-firestore.js";
+import { getFirestore, collection, addDoc, deleteDoc, doc, getDocs, onSnapshot, updateDoc } from "https://www.gstatic.com/firebasejs/9.22.2/firebase-firestore.js";
 
 /* 👇 想改登入密碼，只需改下面引號裡面嘅數字 */
 const ACCESS_PASSWORD = '5115';
 const UNLOCK_KEY = 'taxiRecordUnlocked';
-const APP_VERSION = 'V4.2';
+const APP_VERSION = 'V4.3';
 
 const firebaseConfig = {
     apiKey: "AIzaSyB_bNvEgF5-4m8czZSv15ZTY8-7_7LYQPg",
@@ -36,10 +36,10 @@ const app = initializeApp(firebaseConfig);
 try { getAnalytics(app); } catch (err) { console.warn('Analytics 略過：', err); }
 const db = getFirestore(app);
 
-/* 主要資料：司機（已包含舊長期備註嘅星期幾／備註／星標）＋ 短期備註 */
+/* 主要資料：司機（已包含逢星期幾／備註／星標）＋ 短期備註 */
 const driversCollection = collection(db, "driversData");
 const notesCollection = collection(db, "shiftNotes");
-/* 舊「長期備註」collection：只讀，用嚟自動合併入司機資料，唔會再寫入 */
+/* 舊「長期備註」collection：V4.3 起唔再讀，只用嚟一次性清除 */
 const legacyCollection = collection(db, "shiftRecords");
 
 const lockScreen = document.getElementById('lockScreen');
@@ -91,17 +91,16 @@ const noteTitle = document.getElementById('noteTitle');
 const addNoteBtn = document.getElementById('addNoteBtn');
 const noteCancelBtn = document.getElementById('noteCancelBtn');
 
-let serverDrivers = [], legacyRecords = [];
+let serverDrivers = [];
 let currentDrivers = [], currentNotes = [];
 let driverSearchQuery = '', driverFilterType = '', driverFilterShift = '';
 let driverFilterWeekdays = new Set(), driverFilterHasNote = false;
 let noteSearchText = '', noteSearchStart = '', noteSearchEnd = '', noteSearchType = '', noteSearchShift = '';
 let pendingDriverChanges = [], pendingNoteChanges = [];
 let editingDriverId = null, editingNoteId = null;
-let saving = false, unsubDrivers = null, unsubNotes = null, unsubLegacy = null;
+let saving = false, unsubDrivers = null, unsubNotes = null, legacyCleanupDone = false;
 let dSelectedType = null, dSelectedShift = null;
 let selectedDriverWeekdays = new Set(), selectedNoteWeekdays = new Set();
-let migrating = false, migratedThisSession = false;
 
 const WEEKDAY_ORDER = ['mon','tue','wed','thu','fri','sat','sun'];
 const WEEKDAY_LABEL = { mon:'一', tue:'二', wed:'三', thu:'四', fri:'五', sat:'六', sun:'日' };
@@ -196,73 +195,29 @@ function switchTab(tab) {
     else { tabDrivers.classList.add('active'); panelDrivers.style.display = 'block'; fitNameTags(); }
 }
 
-/* ===== 舊「長期備註」資料：前端合併 + 一次性自動寫入司機資料 ===== */
-function mergeLegacy(drivers, legacy) {
-    if (!legacy || legacy.length === 0) return drivers;
-    const map = new Map();
-    legacy.forEach(r => {
-        const k = String(r.name || '').trim().toLowerCase();
-        if (!k) return;
-        const wd = Array.isArray(r.weekdays) ? r.weekdays : [];
-        const noteText = String(r.note || '').trim();
-        const cur = map.get(k);
-        if (!cur) map.set(k, { weekdays: wd.slice(), note: noteText, isStarred: !!r.isStarred });
-        else {
-            const merged = cur.weekdays.slice();
-            wd.forEach(x => { if (merged.indexOf(x) === -1) merged.push(x); });
-            cur.weekdays = merged;
-            if (!cur.note) cur.note = noteText;
-            cur.isStarred = cur.isStarred || !!r.isStarred;
-        }
-    });
-    return drivers.map(d => {
-        const l = map.get(String(d.name || '').trim().toLowerCase());
-        if (!l) return d;
-        return Object.assign({}, d, {
-            weekdays: Array.isArray(d.weekdays) ? d.weekdays : l.weekdays,
-            note: (d.note === undefined || d.note === null) ? l.note : d.note,
-            isStarred: (d.isStarred === undefined || d.isStarred === null) ? l.isStarred : !!d.isStarred
-        });
-    });
-}
-async function migrateLegacy(drivers, legacy) {
-    if (migrating || migratedThisSession || !legacy || legacy.length === 0) return;
-    migrating = true;
-    let done = 0;
+/* ===== 一次性清除舊「長期備註」資料（已合併入司機資料嘅先會刪） ===== */
+async function cleanupLegacyRecords() {
+    if (legacyCleanupDone) return;
+    if (serverDrivers.length === 0) return;
+    legacyCleanupDone = true;
     try {
-        for (const ld of legacy) {
-            const key = String(ld.name || '').trim().toLowerCase();
-            if (!key) continue;
-            if (pendingDriverChanges.some(c => c.type === 'add' && String((c.data || {}).name || '').trim().toLowerCase() === key)) continue;
-            const d = drivers.find(x => String(x.name || '').trim().toLowerCase() === key);
-            if (d) {
-                const patch = {};
-                if (d.weekdays === undefined || d.weekdays === null) patch.weekdays = Array.isArray(ld.weekdays) ? ld.weekdays : [];
-                if (d.note === undefined || d.note === null) patch.note = String(ld.note || '');
-                if (d.isStarred === undefined || d.isStarred === null) patch.isStarred = !!ld.isStarred;
-                if (Object.keys(patch).length > 0) { await updateDoc(doc(db, "driversData", d.id), patch); done++; }
-            } else {
-                await addDoc(driversCollection, {
-                    name: ld.name || '', phone: ld.phone || '', plate: ld.plate || '', type: ld.type || '', shift: ld.shift || '',
-                    weekdays: Array.isArray(ld.weekdays) ? ld.weekdays : [], note: String(ld.note || ''), isStarred: !!ld.isStarred,
-                    createdAt: ld.createdAt || new Date()
-                });
-                done++;
-            }
+        const snap = await getDocs(legacyCollection);
+        if (snap.empty) return;
+        let removed = 0, kept = 0;
+        for (const docSnap of snap.docs) {
+            const d = docSnap.data();
+            const key = String(d.name || '').trim().toLowerCase();
+            const matched = key ? serverDrivers.find(x => String(x.name || '').trim().toLowerCase() === key) : null;
+            if (!matched) { kept++; continue; }
+            await deleteDoc(doc(db, "shiftRecords", docSnap.id));
+            removed++;
         }
-        if (done > 0) showToast('🔀 已自動合併 ' + done + ' 條舊長期備註', false);
+        if (removed > 0) showToast('🧹 已清除 ' + removed + ' 條舊長期備註' + (kept > 0 ? '（' + kept + ' 條對唔到司機，保留）' : ''), false);
+        if (kept > 0) console.warn('有 ' + kept + ' 條舊長期備註搵唔到對應司機，未有刪除，請喺 Firebase Console 自行檢查 shiftRecords。');
     } catch (e) {
-        console.warn('舊長期備註合併失敗（下次開頁會再試；畫面仍會顯示舊資料）：', e);
+        console.warn('清除舊長期備註失敗（下次開頁再試）：', e);
+        legacyCleanupDone = false;
     }
-    migratedThisSession = true;
-    migrating = false;
-}
-function rebuildDrivers() {
-    const merged = mergeLegacy(serverDrivers, legacyRecords);
-    currentDrivers = mergeWithPending(merged, pendingDriverChanges);
-    renderDrivers();
-    renderNotes();
-    migrateLegacy(serverDrivers, legacyRecords);
 }
 
 function setupNoteAutocomplete() {
@@ -308,8 +263,11 @@ function listenAll() {
                 isStarred: !!d.isStarred
             }));
         });
-        rebuildDrivers();
+        currentDrivers = mergeWithPending(serverDrivers, pendingDriverChanges);
+        renderDrivers();
+        renderNotes();
         setStatus('connected');
+        cleanupLegacyRecords();
     }, (err) => { console.error(err); setStatus('failed'); });
 
     unsubNotes = onSnapshot(notesCollection, (snapshot) => {
@@ -319,23 +277,10 @@ function listenAll() {
         currentNotes = mergeWithPending(server, pendingNoteChanges);
         renderNotes();
     }, (err) => { console.error(err); });
-
-    unsubLegacy = onSnapshot(legacyCollection, (snapshot) => {
-        legacyRecords = [];
-        snapshot.forEach(docSnap => {
-            const d = docSnap.data();
-            legacyRecords.push(Object.assign({ id: docSnap.id }, d, {
-                weekdays: Array.isArray(d.weekdays) ? d.weekdays : (d.weekday ? [d.weekday] : []),
-                isStarred: !!d.isStarred
-            }));
-        });
-        rebuildDrivers();
-    }, (err) => { console.warn('舊長期備註讀取失敗（可略過）：', err); });
 }
 function stopListeners() {
     if (unsubDrivers) { unsubDrivers(); unsubDrivers = null; }
     if (unsubNotes) { unsubNotes(); unsubNotes = null; }
-    if (unsubLegacy) { unsubLegacy(); unsubLegacy = null; }
 }
 async function cleanupExpiredNotes(notes) {
     const now = new Date();
@@ -1367,7 +1312,7 @@ footer{margin-top:18px;font-size:.72rem;color:#9ca3af;text-align:center;border-t
     <div class="header-row">
         <div class="title-wrap">
             <h1>的士編更系統</h1>
-            <span class="version" id="version">V4.2</span>
+            <span class="version" id="version">V4.3</span>
         </div>
         <div class="right-top">
             <span id="connectionStatus" class="conn-status status-connecting">連接中…</span>
