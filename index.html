@@ -2,7 +2,7 @@
 <html lang="zh-HK">
 <head>
 <meta charset="UTF-8">
-<meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
 <title>的士編更系統</title>
 <meta name="theme-color" content="#1f2937">
 <meta name="mobile-web-app-capable" content="yes">
@@ -19,7 +19,7 @@ import { getFirestore, collection, addDoc, deleteDoc, doc, getDocs, onSnapshot, 
 /* 👇 想改登入密碼，只需改下面引號裡面嘅數字 */
 const ACCESS_PASSWORD = '5115';
 const UNLOCK_KEY = 'taxiRecordUnlocked';
-const APP_VERSION = 'V4.3';
+const APP_VERSION = 'V4.4';
 
 const firebaseConfig = {
     apiKey: "AIzaSyB_bNvEgF5-4m8czZSv15ZTY8-7_7LYQPg",
@@ -39,7 +39,7 @@ const db = getFirestore(app);
 /* 主要資料：司機（已包含逢星期幾／備註／星標）＋ 短期備註 */
 const driversCollection = collection(db, "driversData");
 const notesCollection = collection(db, "shiftNotes");
-/* 舊「長期備註」collection：V4.3 起唔再讀，只用嚟一次性清除 */
+/* 舊「長期備註」collection：只用作一次性清除 */
 const legacyCollection = collection(db, "shiftRecords");
 
 const lockScreen = document.getElementById('lockScreen');
@@ -90,6 +90,7 @@ const noteText = document.getElementById('noteText');
 const noteTitle = document.getElementById('noteTitle');
 const addNoteBtn = document.getElementById('addNoteBtn');
 const noteCancelBtn = document.getElementById('noteCancelBtn');
+const resetNoteBtn = document.getElementById('resetNoteBtn');
 
 let serverDrivers = [];
 let currentDrivers = [], currentNotes = [];
@@ -145,7 +146,7 @@ function showToast(msg, warn) {
     toastBox.classList.toggle('warn', !!warn);
     toastBox.classList.add('show');
     clearTimeout(toastTimer);
-    toastTimer = setTimeout(() => { toastBox.classList.remove('show'); }, 2000);
+    toastTimer = setTimeout(() => { toastBox.classList.remove('show'); }, 4000);
 }
 function setStatus(type) {
     const map = { connecting: { text: '連接中…', cls: 'status-connecting' }, connected: { text: '已連接', cls: 'status-connected' }, failed: { text: '連線失敗', cls: 'status-failed' } };
@@ -730,6 +731,9 @@ function wireEvents() {
     resetDriverBtn.onclick = () => {
         if (confirm('確定要清空所有輸入及選項嗎？')) exitDriverEditMode();
     };
+    resetNoteBtn.onclick = () => {
+        if (confirm('確定要清空所有輸入及選項嗎？')) exitNoteEditMode();
+    };
 
     setupNoteAutocomplete();
 
@@ -1139,7 +1143,7 @@ else startApp();
 </script>
 <style>
 *{box-sizing:border-box;margin:0;padding:0;font-family:system-ui,-apple-system,'Segoe UI',Roboto,'Helvetica Neue',sans-serif;-webkit-tap-highlight-color:transparent}
-html{font-size:clamp(14px,3.8vw,17px)}
+html{font-size:clamp(14px,3.8vw,17px);-webkit-text-size-adjust:100%;touch-action:manipulation}
 body{background:#f3f4f6;padding:max(10px,env(safe-area-inset-left)) max(10px,env(safe-area-inset-right)) max(10px,env(safe-area-inset-bottom));display:flex;justify-content:center;min-height:100vh}
 .lock-screen{position:fixed;inset:0;display:flex;align-items:center;justify-content:center;padding:24px;background:#f3f4f6;z-index:9999}
 .lock-card{width:100%;max-width:340px;background:#fff;border-radius:14px;box-shadow:0 4px 20px rgba(0,0,0,.08);padding:28px 22px;text-align:center}
@@ -1154,11 +1158,11 @@ body{background:#f3f4f6;padding:max(10px,env(safe-area-inset-left)) max(10px,env
 .toast.show{opacity:1;transform:translateY(0)}
 .toast.warn{background:#b45309}
 .container{max-width:800px;width:100%;background:#fff;border-radius:14px;box-shadow:0 2px 12px rgba(0,0,0,.06);padding:clamp(16px,4vw,24px) clamp(12px,3.5vw,20px);height:fit-content}
-.header-row{display:flex;align-items:flex-start;justify-content:space-between;gap:10px;flex-wrap:wrap;margin-bottom:6px}
+.header-row{display:flex;align-items:flex-start;justify-content:space-between;gap:10px;flex-wrap:wrap;margin-bottom:14px}
+.header-left{display:flex;flex-direction:column;align-items:flex-start;gap:6px;min-width:0}
 .title-wrap{display:flex;align-items:baseline;gap:8px;flex-wrap:wrap}
 h1{font-size:clamp(1.2rem,5vw,1.5rem);font-weight:600;color:#111827}
 .version{font-size:clamp(.7rem,2.6vw,.8rem);font-weight:600;color:#6b7280;background:#f3f4f6;padding:2px 8px;border-radius:6px}
-.right-top{display:flex;flex-direction:column;align-items:flex-end;gap:6px}
 .conn-status{font-size:clamp(.7rem,2.5vw,.78rem);font-weight:600;padding:4px 10px;border-radius:20px;white-space:nowrap}
 .status-connecting{background:#fef3c7;color:#92400e}
 .status-connected{background:#dcfce7;color:#166534}
@@ -1177,7 +1181,6 @@ h1{font-size:clamp(1.2rem,5vw,1.5rem);font-weight:600;color:#111827}
 .save-msg{font-size:clamp(.68rem,2.4vw,.75rem);font-weight:600;padding:4px 10px;border-radius:20px;display:none;white-space:nowrap}
 .save-ok{background:#dcfce7;color:#166534}
 .save-fail{background:#fee2e2;color:#b91c1c}
-.subhead{color:#6b7280;font-size:clamp(.78rem,2.8vw,.9rem);margin-bottom:clamp(16px,4vw,24px);line-height:1.5;border-left:3px solid #9ca3af;padding-left:10px}
 .tabs{display:flex;gap:4px;margin-bottom:20px;background:#f3f4f6;padding:4px;border-radius:10px}
 .tab-btn{flex:1;padding:10px 8px;border-radius:8px;border:none;background:transparent;color:#4b5563;font-size:clamp(.85rem,3vw,.92rem);font-weight:600;cursor:pointer;transition:.15s;touch-action:manipulation}
 .tab-btn:hover{background:#e5e7eb}
@@ -1190,7 +1193,7 @@ h1{font-size:clamp(1.2rem,5vw,1.5rem);font-weight:600;color:#111827}
 .input-group{display:flex;flex-direction:column;gap:5px;min-width:0}
 .input-group label{font-size:clamp(.72rem,2.5vw,.82rem);font-weight:600;color:#374151;margin-left:2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .input-group label .opt{font-weight:400;color:#9ca3af;font-size:.92em}
-.input-group input,.input-group select{padding:11px 12px;border-radius:8px;border:1px solid #d1d5db;font-size:.95rem;background:#fff;transition:.15s;outline:none;width:100%;font-family:inherit;min-width:0}
+.input-group input,.input-group select{padding:11px 12px;border-radius:8px;border:1px solid #d1d5db;font-size:16px;background:#fff;transition:.15s;outline:none;width:100%;font-family:inherit;min-width:0}
 .input-group input:focus,.input-group select:focus{border-color:#6b7280;box-shadow:0 0 0 3px rgba(107,114,128,.1)}
 input[id="dPlate"],input[id="notePlate"]{text-transform:uppercase}
 .autocomplete-dropdown{position:absolute;top:100%;left:0;right:0;background:#fff;border:1px solid #d1d5db;border-radius:8px;box-shadow:0 4px 12px rgba(0,0,0,.1);z-index:100;max-height:200px;overflow-y:auto;margin-top:4px}
@@ -1215,11 +1218,11 @@ input[id="dPlate"],input[id="notePlate"]{text-transform:uppercase}
 .btn-reset:hover{background:#fef2f2}
 .records-header{display:flex;justify-content:space-between;align-items:center;margin-bottom:12px;flex-wrap:wrap;gap:8px}
 .records-header h2{font-size:clamp(.95rem,3.5vw,1.1rem);font-weight:600;color:#111827}
-.search-input{padding:6px 12px;border-radius:20px;border:1px solid #d1d5db;font-size:.85rem;outline:none;width:150px}
+.search-input{padding:5px 10px;border-radius:20px;border:1px solid #d1d5db;font-size:16px;outline:none;width:150px}
 .search-input:focus{border-color:#6b7280;box-shadow:0 0 0 3px rgba(107,114,128,.1)}
 .filter-bar{display:flex;gap:6px;margin-bottom:12px;flex-wrap:wrap;align-items:center;background:#f9fafb;padding:8px;border-radius:10px;border:1px solid #e5e7eb}
-.filter-item{display:flex;align-items:center}
-.filter-item input[type="text"],.filter-item select,.filter-item input[type="date"]{padding:6px 10px;border-radius:6px;border:1px solid #d1d5db;font-size:.8rem;outline:none;background:#fff;max-width:100%}
+.filter-item{display:flex;align-items:center;min-width:0}
+.filter-item input[type="text"],.filter-item select,.filter-item input[type="date"]{padding:5px 6px;border-radius:6px;border:1px solid #d1d5db;font-size:16px;outline:none;background:#fff;max-width:100%}
 .filter-item input[type="text"]:focus,.filter-item select:focus,.filter-item input[type="date"]:focus{border-color:#6b7280}
 .fd-filter{flex-direction:column;align-items:stretch;gap:6px}
 .fd-row{display:flex;gap:6px;align-items:center;width:100%}
@@ -1229,7 +1232,7 @@ input[id="dPlate"],input[id="notePlate"]{text-transform:uppercase}
 .filter-check{display:flex;align-items:center;gap:5px;font-size:.8rem;color:#374151;cursor:pointer;background:#fff;border:1px solid #d1d5db;padding:6px 10px;border-radius:6px;white-space:nowrap}
 .filter-check input{accent-color:#1f2937;cursor:pointer}
 .wd-dropdown{position:relative}
-.wd-dropdown summary{list-style:none;padding:6px 10px;border-radius:6px;border:1px solid #d1d5db;font-size:.8rem;background:#fff;cursor:pointer;outline:none;user-select:none;white-space:nowrap;color:#374151}
+.wd-dropdown summary{list-style:none;padding:5px 6px;border-radius:6px;border:1px solid #d1d5db;font-size:16px;background:#fff;cursor:pointer;outline:none;user-select:none;white-space:nowrap;color:#374151}
 .wd-dropdown summary::-webkit-details-marker{display:none}
 .wd-dropdown summary::after{content:' ▼';font-size:.6rem;color:#9ca3af}
 .wd-dropdown[open] summary{border-color:#6b7280}
@@ -1275,12 +1278,12 @@ input[id="dPlate"],input[id="notePlate"]{text-transform:uppercase}
 .note-line-1 .input-group input{width:100%;min-width:0;-webkit-appearance:none}
 .note-line-3{display:flex;gap:8px;align-items:flex-end;margin-bottom:4px;flex-wrap:wrap}
 .note-line-3 .input-group{flex:1;min-width:140px}
-.note-form-card .input-group input{padding:9px 8px;font-size:.85rem}
+.note-form-card .input-group input{padding:9px 8px;font-size:16px}
 .note-form-card .weekday-btn{padding:8px 2px;font-size:.8rem}
 .note-hint{font-size:.72rem;color:#9ca3af;margin-top:-2px;margin-bottom:8px;line-height:1.5}
 .notes-filter-bar{display:flex;gap:8px;margin-bottom:12px;flex-wrap:wrap;align-items:center;background:#f9fafb;padding:8px;border-radius:10px;border:1px solid #e5e7eb}
 .notes-filter-bar .filter-group{display:flex;align-items:center;gap:4px;font-size:.8rem;color:#4b5563;flex-wrap:wrap}
-.notes-filter-bar input[type="date"],.notes-filter-bar select,.notes-filter-bar input[type="text"]{padding:6px 10px;border-radius:6px;border:1px solid #d1d5db;font-size:.8rem;outline:none;background:#fff;max-width:100%}
+.notes-filter-bar input[type="date"],.notes-filter-bar select,.notes-filter-bar input[type="text"]{padding:5px 6px;border-radius:6px;border:1px solid #d1d5db;font-size:16px;outline:none;background:#fff;max-width:100%}
 .note-date{font-weight:600;font-size:clamp(.85rem,3vw,.95rem);color:#111827}
 .note-row-top{flex-direction:column;align-items:flex-start;gap:5px}
 .note-text{font-size:clamp(.95rem,3.6vw,1.1rem);font-weight:700;color:#92400e;border-left:3px solid #f59e0b;padding-left:8px;text-align:left;word-break:break-word;line-height:1.35;align-self:stretch}
@@ -1310,21 +1313,20 @@ footer{margin-top:18px;font-size:.72rem;color:#9ca3af;text-align:center;border-t
 <div id="appRoot" style="display:none;">
 <div class="container">
     <div class="header-row">
-        <div class="title-wrap">
-            <h1>的士編更系統</h1>
-            <span class="version" id="version">V4.3</span>
-        </div>
-        <div class="right-top">
-            <span id="connectionStatus" class="conn-status status-connecting">連接中…</span>
-            <div class="save-row">
-                <span id="saveStatusMsg" class="save-msg"></span>
-                <button type="button" id="cloudSaveBtn" class="cloud-save-btn">儲存</button>
-                <button type="button" id="refreshBtn" class="refresh-now-btn" title="重新整理" aria-label="重新整理">🔄</button>
-                <button type="button" id="lockNowBtn" class="lock-now-btn" title="鎖定">🔒</button>
+        <div class="header-left">
+            <div class="title-wrap">
+                <h1>的士編更系統</h1>
+                <span class="version" id="version">V4.4</span>
             </div>
+            <span id="connectionStatus" class="conn-status status-connecting">連接中…</span>
+        </div>
+        <div class="save-row">
+            <span id="saveStatusMsg" class="save-msg"></span>
+            <button type="button" id="cloudSaveBtn" class="cloud-save-btn">儲存</button>
+            <button type="button" id="refreshBtn" class="refresh-now-btn" title="重新整理" aria-label="重新整理">🔄</button>
+            <button type="button" id="lockNowBtn" class="lock-now-btn" title="鎖定">🔒</button>
         </div>
     </div>
-    <div class="subhead">一個司機一張卡：電話、類型、更別、車牌、逢星期幾、備註、星標全部睇晒。所有改動會先暫存，撳右上角「儲存」才會寫上雲端。</div>
 
     <div class="tabs">
         <button type="button" id="tabDrivers" class="tab-btn active">司機資料</button>
@@ -1421,7 +1423,10 @@ footer{margin-top:18px;font-size:.72rem;color:#9ca3af;text-align:center;border-t
 
     <div id="panelNotes" style="display:none;">
         <div class="note-form-card form-card">
-            <h3 id="noteTitle">新增短期備註</h3>
+            <div class="form-title-row">
+                <h3 id="noteTitle">新增短期備註</h3>
+                <button type="button" id="resetNoteBtn" class="btn-reset">重設</button>
+            </div>
             <form id="noteForm">
                 <div class="note-line-1">
                     <div class="input-group">
